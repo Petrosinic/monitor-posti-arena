@@ -5,3 +5,5 @@ monitor.log
 __pycache__/
 *.pyc
 ci-monitor.log
+ultima-lettura.json
+comandi-offset.json

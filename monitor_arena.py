@@ -77,6 +77,8 @@ def _path_from_env(var: str, default_name: str) -> Path:
 CONFIG_FILE = _path_from_env("MONITOR_CONFIG", "config.json")
 STATE_FILE = _path_from_env("MONITOR_STATE", "state.json")
 LOG_FILE = _path_from_env("MONITOR_LOG", "monitor.log")
+SNAPSHOT_FILE = _path_from_env("MONITOR_SNAPSHOT", "ultima-lettura.json")
+OFFSET_FILE = _path_from_env("MONITOR_OFFSET", "comandi-offset.json")
 
 # Quali credenziali arrivano dall'ambiente invece che dal file: quelle non
 # vanno mai riscritte nel file (su GitHub sono dei Secrets, e il repository
@@ -102,6 +104,8 @@ DEFAULTS = {
     "heartbeat_hours": 12,
     "failure_alert_hours": 6,
     "quiet_hours": [1, 7],
+    "lettura_valida_minuti": 15,   # oltre, /situazione rilegge il sito dal vivo
+    "ascolto_secondi": 290,        # durata di un turno di ascolto dei comandi
     "headless": True,
     "profile_dir": "",
     "events": [],
@@ -205,9 +209,9 @@ class Telegram:
     def ready(self) -> bool:
         return bool(self.token and self.chat_id)
 
-    def _api(self, method: str, **params):
+    def _api(self, method: str, attesa_http: int = 30, **params):
         url = "https://api.telegram.org/bot" + self.token + "/" + method
-        data = requests.post(url, data=params, timeout=30).json()
+        data = requests.post(url, data=params, timeout=attesa_http).json()
         if not data.get("ok"):
             raise RuntimeError("Telegram " + method + " ha risposto: " + str(data))
         return data["result"]
@@ -230,6 +234,21 @@ class Telegram:
                 log.warning("Invio Telegram fallito (tentativo %d/3): %s", attempt, exc)
                 time.sleep(3 * attempt)
         return False
+
+
+    def get_updates(self, offset: int, attesa: int) -> list:
+        """Long polling: la richiesta resta aperta fino a 'attesa' secondi e
+        torna appena arriva un messaggio. Una richiesta per attesa, non una al
+        secondo. L'attesa HTTP deve essere piu' lunga, altrimenti sarebbe il
+        nostro timeout a scadere per primo a ogni giro."""
+        return self._api("getUpdates", attesa_http=attesa + 20,
+                         offset=offset, timeout=attesa)
+
+    def registra_comandi(self) -> None:
+        """Mette /situazione nel menu del bot, cosi' si trova senza ricordarselo."""
+        self._api("setMyCommands", commands=json.dumps(
+            [{"command": "situazione",
+              "description": "Posti rimasti in tutte le date e tutti i settori"}]))
 
 
 TOKEN_RE = re.compile(r"(\d{6,12}:[A-Za-z0-9_-]{30,})")
@@ -660,6 +679,8 @@ def run_cycle(shop: Shop, cfg: dict, state: dict, tg: Telegram, first_run: bool)
     zstate = state.setdefault("zones", {})
     ok_count, fail_count = 0, 0
 
+    letture = {}
+
     for idx, event in enumerate(cfg["events"]):
         pcode = event["pcode"]
         try:
@@ -669,6 +690,7 @@ def run_cycle(shop: Shop, cfg: dict, state: dict, tg: Telegram, first_run: bool)
             log.error("Recita %s (%s): %s", pcode, event.get("label", ""), exc)
             continue
         ok_count += 1
+        letture[pcode] = zones
 
         watch = watched_zones(cfg, zones, event)
         summary = ", ".join(k + "=" + str(v) for k, v in sorted(watch.items()))
@@ -731,6 +753,11 @@ def run_cycle(shop: Shop, cfg: dict, state: dict, tg: Telegram, first_run: bool)
         save_state(state)
         if idx < len(cfg["events"]) - 1:
             time.sleep(random.uniform(1.5, 3.5))   # gentile con il server
+
+    # Fotografia per i comandi dal telefono. Solo se qualcosa e' stato letto:
+    # salvarne una vuota cancellerebbe quella buona di prima.
+    if letture:
+        salva_lettura(letture)
 
     # battito: conferma periodica che il programma e' vivo
     hb = float(cfg.get("heartbeat_hours") or 0)
@@ -803,7 +830,237 @@ def notify_failure(cfg: dict, state: dict, tg: Telegram, msg: str) -> None:
     save_state(state)
 
 
+# --------------------------------------------------------------------------- #
+# Comandi dal telefono
+# --------------------------------------------------------------------------- #
+
+# Ordine dei settori: dal piu' vicino al palco. Un settore non previsto finisce
+# in fondo invece di far saltare la risposta.
+ORDINE_SETTORI = ["PLATEA A", "PLATEA B", "PALCHI", "BALCONATA",
+                  "1 GALLERIA", "2 GALLERIA"]
+
+AIUTO = ("Comandi disponibili:\n\n"
+         "/situazione - tutte le date con i posti rimasti in ogni settore")
+
+
+def salva_lettura(letture: dict) -> None:
+    """Fotografia di TUTTI i settori, per rispondere ai comandi senza rileggere
+    il sito. Sta in un file suo e non dentro lo stato: lo stato su GitHub viene
+    ricommittato quando cambia, e una fotografia che cambia a ogni giro
+    significherebbe un commit per ogni controllo."""
+    dati = {"quando": time.time(), "recite": letture}
+    try:
+        SNAPSHOT_FILE.write_text(json.dumps(dati, indent=2, ensure_ascii=False),
+                                 encoding="utf-8")
+    except OSError as exc:
+        log.warning("Non riesco a salvare l'ultima lettura: %s", exc)
+
+
+def carica_lettura() -> dict:
+    try:
+        return json.loads(SNAPSHOT_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def carica_offset() -> int:
+    """L'offset dice a Telegram quali messaggi ho gia' visto. Senza, a ogni
+    avvio tornerebbero a galla i comandi vecchi."""
+    try:
+        return int(json.loads(OFFSET_FILE.read_text(encoding="utf-8"))["offset"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
+def salva_offset(offset: int) -> None:
+    try:
+        OFFSET_FILE.write_text(json.dumps({"offset": int(offset)}), encoding="utf-8")
+    except OSError as exc:
+        log.warning("Non riesco a salvare l'offset dei comandi: %s", exc)
+
+
+def ordine_settore(zona: str) -> tuple:
+    for i, settore in enumerate(ORDINE_SETTORI):
+        if settore in zona:
+            return (i, zona)
+    return (len(ORDINE_SETTORI), zona)
+
+
+def righe_recita(event: dict, zone: dict) -> list:
+    """Le righe di una recita: i settori che hanno posti, e in coda quelli
+    esauriti raggruppati su una riga sola. Elencarli uno per uno vorrebbe dire
+    sei righe per dire zero sei volte."""
+    quando = html.escape(short_when(event))
+    liberi = sorted(((z, n) for z, n in zone.items() if n > 0),
+                    key=lambda c: ordine_settore(c[0]))
+    esauriti = sorted((z for z, n in zone.items() if n <= 0), key=ordine_settore)
+
+    if not liberi:
+        return ["❌ <b>" + quando + "</b> · esaurito ovunque"]
+
+    totale = sum(n for _, n in liberi)
+    righe = ["✅ <b>" + quando + "</b> · " + str(totale) +
+             (" posto" if totale == 1 else " posti")]
+    righe.append("    " + "  ·  ".join(
+        html.escape(zone_name(z)) + ": <b>" + str(n) + "</b>" for z, n in liberi))
+    if esauriti:
+        righe.append("    <i>esauriti: " +
+                     html.escape(", ".join(zone_name(z) for z in esauriti)) + "</i>")
+    return righe
+
+
+def format_situazione(cfg: dict, letture: dict, quando: float) -> str:
+    righe = ["\U0001f4cb <b>Situazione posti</b>",
+             "<i>lettura delle " + format(datetime.fromtimestamp(quando), "%H:%M") + "</i>",
+             ""]
+    for event in cfg["events"]:
+        zone = letture.get(event["pcode"])
+        if zone:
+            righe.extend(righe_recita(event, zone))
+        else:
+            righe.append("⚠️ <b>" + html.escape(short_when(event)) +
+                         "</b> · non sono riuscito a leggerla")
+        righe.append("")
+    return "\n".join(righe).strip()
+
+
+def leggi_tutti_i_settori(cfg: dict) -> dict:
+    """Lettura dal vivo di tutte le recite: serve quando la fotografia e'
+    troppo vecchia, per esempio col PC appena acceso."""
+    letture = {}
+    with Shop(cfg) as shop:
+        for i, event in enumerate(cfg["events"]):
+            letture[event["pcode"]] = shop.availability(event["pcode"])
+            if i < len(cfg["events"]) - 1:
+                time.sleep(1.5)
+    salva_lettura(letture)
+    return letture
+
+
+def rispondi_situazione(cfg: dict, tg: Telegram) -> None:
+    dati = carica_lettura()
+    scadenza = float(cfg.get("lettura_valida_minuti") or 15) * 60
+    eta = time.time() - float(dati.get("quando") or 0)
+
+    if dati.get("recite") and eta <= scadenza:
+        tg.send(format_situazione(cfg, dati["recite"], float(dati["quando"])))
+        return
+
+    tg.send("⏳ La lettura che ho e' vecchia: leggo il sito adesso, un attimo.",
+            silent=True)
+    try:
+        letture = leggi_tutti_i_settori(cfg)
+    except Exception as exc:
+        log.error("Lettura dal vivo fallita: %s", exc)
+        tg.send("⚠️ Non riesco a leggere il sito in questo momento. "
+                "Riprova fra poco.")
+        return
+    tg.send(format_situazione(cfg, letture, time.time()))
+
+
+def gestisci_messaggio(cfg: dict, tg: Telegram, messaggio: dict) -> None:
+    """Risponde solo alla chat configurata: il bot e' raggiungibile da chiunque
+    ne conosca il nome."""
+    chat = str((messaggio.get("chat") or {}).get("id") or "")
+    if chat != tg.chat_id:
+        log.warning("Messaggio da una chat non autorizzata (%s): ignorato.", chat)
+        return
+
+    testo = (messaggio.get("text") or "").strip()
+    if not testo.startswith("/"):
+        return
+    comando = testo.split()[0].split("@")[0].lower()
+
+    if comando == "/situazione":
+        log.info("Comando /situazione")
+        rispondi_situazione(cfg, tg)
+    elif comando in ("/start", "/help", "/aiuto"):
+        tg.send(AIUTO, silent=True)
+    else:
+        tg.send("Non conosco " + html.escape(comando) + ".\n\n" + AIUTO, silent=True)
+
+
+def servi_comandi_arretrati(cfg: dict, tg: Telegram) -> int:
+    # Svuota i comandi in coda e risponde, senza restare in ascolto: e' quello
+    # che puo' fare GitHub, che non ha una casella di posta e non puo' aspettare.
+    # Passa, guarda se c'e' qualcosa e risponde.
+    #
+    # Non serve ricordare l'offset da un giro all'altro: confermare un
+    # aggiornamento lo cancella dai server di Telegram, quindi offset 0 vuol
+    # dire 'dammi quello che non ho ancora confermato'. E' anche il motivo per
+    # cui questo non fa doppioni con l'ascolto sul PC: chi arriva primo se lo
+    # prende, all'altro non resta niente.
+    try:
+        aggiornamenti = tg.get_updates(0, 0)
+    except Exception as exc:
+        # Conflict: sta interrogando Telegram anche il PC. Risponde lui.
+        log.info("Nessun comando da servire (%s)", str(exc)[:120])
+        return 0
+    if not aggiornamenti:
+        return 0
+
+    # Conferma PRIMA di eseguire: un comando che fa esplodere qualcosa non deve
+    # ripresentarsi a ogni giro per sempre.
+    ultimo = max(int(a["update_id"]) for a in aggiornamenti)
+    try:
+        tg.get_updates(ultimo + 1, 0)
+    except Exception as exc:
+        log.warning("Non riesco a confermare i comandi: %s", exc)
+
+    serviti = 0
+    for agg in aggiornamenti:
+        messaggio = agg.get("message") or agg.get("edited_message")
+        if messaggio:
+            try:
+                gestisci_messaggio(cfg, tg, messaggio)
+                serviti += 1
+            except Exception as exc:
+                log.error("Comando fallito: %s", exc)
+    return serviti
+
+
+def cmd_comandi(cfg: dict) -> None:
+    """Resta in ascolto per qualche minuto, poi esce: lo rilancia l'Utilita' di
+    pianificazione. Cosi' non c'e' un servizio da tenere su per sempre, e se un
+    turno muore il successivo riparte da solo."""
+    tg = Telegram(cfg["telegram"]["bot_token"], cfg["telegram"]["chat_id"])
+    if not tg.ready:
+        sys.exit("Telegram non configurato: lancia prima  python monitor_arena.py setup")
+    if not cfg["events"]:
+        sys.exit("Nessuna recita in configurazione: serve 'discover' oppure il campo events.")
+
+    try:
+        tg.registra_comandi()
+    except Exception as exc:
+        log.warning("Non riesco a registrare il menu dei comandi: %s", exc)
+
+    fine = time.time() + float(cfg.get("ascolto_secondi") or 290)
+    offset = carica_offset()
+    log.info("In ascolto dei comandi (offset %d)", offset)
+
+    while time.time() < fine:
+        attesa = max(1, min(50, int(fine - time.time())))
+        try:
+            aggiornamenti = tg.get_updates(offset, attesa)
+        except Exception as exc:
+            log.warning("getUpdates fallito: %s", exc)
+            time.sleep(5)
+            continue
+        for agg in aggiornamenti:
+            # L'offset si salva PRIMA di eseguire il comando: se qualcosa va
+            # storto, al turno dopo non lo si riprende in mano all'infinito.
+            offset = int(agg["update_id"]) + 1
+            salva_offset(offset)
+            messaggio = agg.get("message") or agg.get("edited_message")
+            if messaggio:
+                try:
+                    gestisci_messaggio(cfg, tg, messaggio)
+                except Exception as exc:
+                    log.error("Comando fallito: %s", exc)
+
+
 def cmd_once(cfg: dict) -> None:
+
     """Un solo giro completo, con notifiche, poi esce.
     E' la modalita' usata da GitHub Actions: la ripetizione la fa lo scheduler."""
     tg = Telegram(cfg["telegram"]["bot_token"], cfg["telegram"]["chat_id"])
@@ -826,6 +1083,12 @@ def cmd_once(cfg: dict) -> None:
     if ok == 0:
         notify_failure(cfg, state, tg, "Nessuna delle %d recite e' stata letta." % len(cfg["events"]))
         sys.exit(1)
+
+    # I comandi arrivati mentre nessuno ascoltava: qui la fotografia e' appena
+    # stata scritta dal giro, quindi la risposta non costa una seconda lettura.
+    serviti = servi_comandi_arretrati(cfg, tg)
+    if serviti:
+        log.info("Serviti %d comandi in coda.", serviti)
 
     if float(state.get("last_failure_alert") or 0) > 0:
         tg.send("\U0001F7E2 Il monitor e' tornato a leggere il sito regolarmente.", silent=True)
@@ -893,11 +1156,13 @@ def cmd_watch(cfg: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Monitor posti Arena di Verona -> Telegram")
     ap.add_argument("comando", nargs="?", default="watch",
-                    choices=["setup", "test", "discover", "check", "once", "watch"])
+                    choices=["setup", "test", "discover", "check", "once",
+                             "watch", "comandi"])
     args = ap.parse_args()
     cfg = load_config()
     {"setup": cmd_setup, "test": cmd_test, "discover": cmd_discover,
-     "check": cmd_check, "once": cmd_once, "watch": cmd_watch}[args.comando](cfg)
+     "check": cmd_check, "once": cmd_once, "watch": cmd_watch,
+     "comandi": cmd_comandi}[args.comando](cfg)
 
 
 if __name__ == "__main__":

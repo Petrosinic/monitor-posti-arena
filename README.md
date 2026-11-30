@@ -155,6 +155,8 @@ e sei le recite, quindi l'unica cosa che le distingue è giorno e ora.
 | `heartbeat_hours` | **0 = disattivato** (nessun riepilogo periodico). Un valore >0 manda ogni N ore un "Monitor attivo" silenzioso |
 | `quiet_hours` | `[1, 7]` = fra l'1 e le 7 gli avvisi di esaurimento e di guasto arrivano silenziosi. I posti liberi suonano sempre |
 | `headless` | `false` apre una finestra Chromium visibile, utile se qualcosa non va |
+| `lettura_valida_minuti` | `15`: oltre questa età, `/situazione` non si fida della fotografia e rilegge il sito dal vivo |
+| `ascolto_secondi` | `290`: quanto dura un turno di ascolto dei comandi prima che il processo esca e la pianificazione lo rilanci |
 | `events` | le recite. Si rigenerano con `python monitor_arena.py discover` |
 | `show_filter` | lo spettacolo da cercare con `discover` |
 
@@ -201,21 +203,27 @@ Si configura con lo script già pronto in questa cartella:
 powershell -ExecutionPolicy Bypass -File ".\Crea attivita pianificata.ps1"
 ```
 
-Crea un'attività chiamata **Monitor posti Arena** così configurata:
+Crea **due** attività:
+
+| Attività | Argomenti | Ogni | Fa |
+|---|---|---|---|
+| Monitor posti Arena | `monitor_arena.py once` | 10 minuti | controlla i posti e avvisa se se ne liberano |
+| Monitor posti Arena - comandi | `monitor_arena.py comandi` | 5 minuti | risponde a `/situazione` sul bot (sezione 8) |
+
+Entrambe con la stessa impostazione di fondo:
 
 | Voce | Valore | Perché |
 |---|---|---|
 | Programma | `pythonw.exe` | la variante di Python che **non apre nessuna finestra** |
-| Argomenti | `monitor_arena.py once` | un solo controllo e poi esce: nessun processo che resta in piedi |
-| Avvio | ogni 10 minuti tutto il giorno, più uno all'accesso | due trigger, vedi sotto |
-| Istanze multiple | *ignora la nuova* | mai due controlli sovrapposti |
+| Avvio | ogni N minuti tutto il giorno, più uno all'accesso | due trigger, vedi sotto |
+| Istanze multiple | *ignora la nuova* | mai due controlli sovrapposti. Per l'ascolto è indispensabile: due processi che interrogano Telegram insieme si contendono i messaggi e l'API risponde *Conflict* |
 | Avvia appena possibile | sì | se il PC era spento all'orario previsto, recupera al riavvio |
 | Batteria | consentito | funziona anche scollegato |
-| Limite di esecuzione | 5 minuti | un controllo bloccato viene interrotto invece di restare appeso |
+| Limite di esecuzione | 5 minuti il controllo, 10 l'ascolto | un processo bloccato viene interrotto invece di restare appeso. Per l'ascolto il limite deve superare la durata del turno, altrimenti Windows lo ucciderebbe a metà |
 
 Un controllo dura circa 35 secondi, quindi 10 minuti di intervallo lasciano
 margine abbondante. Per cambiarlo: `-Minuti 5`. Per disattivare tutto:
-`-Rimuovi`.
+`-Rimuovi`, che toglie entrambe.
 
 ### Perché due trigger e non uno
 
@@ -249,7 +257,79 @@ Actions → *Monitor posti Lago dei Cigni* → `...` → *Disable workflow*.
 
 ---
 
-## 8. Alternativa manuale: la cartella Esecuzione automatica
+## 8. Il comando `/situazione` sul bot
+
+Scrivendo `/situazione` al bot arriva l'elenco di **tutte le date** con i posti
+rimasti in **ogni settore**:
+
+```
+📋 Situazione posti
+lettura delle 15:23
+
+❌ dom 13/12, ore 15:30 · esaurito ovunque
+
+✅ gio 31/12, ore 19:30 · 277 posti
+    Platea A: 50 · Platea B: 94 · 1 Galleria: 73 · 2 Galleria: 60
+    esauriti: Palchi, Balconata
+```
+
+I settori esauriti stanno raggruppati su una riga sola: elencarli uno per uno
+vorrebbe dire sei righe per dire zero sei volte.
+
+### Da dove arrivano i numeri
+
+Ogni controllo salva in `ultima-lettura.json` la fotografia di **tutti** i
+settori, non solo quelli sorvegliati. Il comando risponde da lì: è immediato, e
+il messaggio dice sempre l'ora della lettura.
+
+Se quella fotografia ha più di `lettura_valida_minuti` (15 di default) — tipico
+col PC appena acceso — il bot scrive «leggo adesso, un attimo» e va a leggere il
+sito dal vivo, una trentina di secondi.
+
+La fotografia sta in un file suo e non dentro `state.json` di proposito: lo
+stato su GitHub viene ricommittato quando cambia, e una fotografia che cambia a
+ogni giro significherebbe un commit per ogni controllo.
+
+### Chi risponde, e quanto ci mette
+
+Due strade, che convivono senza pestarsi i piedi.
+
+| Situazione | Chi risponde | Quanto ci mette |
+|---|---|---|
+| PC acceso | l'attività *Monitor posti Arena - comandi* | subito, o fino a 5 minuti se il comando cade fra due turni di ascolto |
+| PC spento | il workflow su GitHub, al primo giro utile | quanto manca al giro successivo: ~15 minuti con il cron esterno attivo, altrimenti anche ore |
+
+**GitHub non ha una casella di posta**: non può ricevere un messaggio Telegram,
+può solo far partire lavori a orario o su richiesta. Quindi non "sente" il
+comando — lo trova. A ogni giro, finito il controllo dei posti, chiede a
+Telegram se è rimasto qualcosa in sospeso e risponde usando la lettura appena
+fatta, senza rileggere il sito.
+
+Per questo la velocità a PC spento dipende da ogni quanto gira: lo scheduler di
+GitHub da solo parte circa tre volte al giorno. Con il cron esterno descritto in
+`GUIDA CRON ESTERNO.md` si scende a un quarto d'ora.
+
+**Doppioni non ce ne sono**, e non per una precauzione ma per come funziona
+Telegram: confermare un messaggio lo cancella dai suoi server. Chi arriva primo
+se lo prende, all'altro non resta niente. Se poi capita che PC e GitHub
+interroghino Telegram nello stesso istante, l'API risponde *Conflict* a uno dei
+due, che si fa da parte e lascia rispondere l'altro.
+
+### L'altro limite
+
+**Risponde solo alla tua chat.** Il bot è raggiungibile da chiunque ne conosca
+il nome; a chiunque altro non risponde niente.
+
+### Perché a turni e non un processo sempre vivo (sul PC)
+
+Un processo unico sempre in piedi è una cosa in più che può morire in silenzio e
+che va riavviata a mano. A turni, se un turno muore si resta sordi al massimo
+cinque minuti e poi riparte da solo. È la stessa scelta fatta per il controllo
+(`once` invece di `watch`), per le stesse ragioni.
+
+---
+
+## 9. Alternativa manuale: la cartella Esecuzione automatica
 
 Più rudimentale dell'attività pianificata qui sopra, e peggiore: lancia
 `watch`, cioè un processo che resta in piedi, con la finestra nera aperta.
@@ -264,7 +344,7 @@ il PC acceso — se lo spegni la notte, in quelle ore non controlla nulla.
 
 ---
 
-## 9. Situazione al 25 novembre 2026
+## 10. Situazione al 25 novembre 2026
 
 | Recita | Platea A | Platea B | 1ª Gall. | 2ª Gall. |
 |---|---|---|---|---|
@@ -286,18 +366,23 @@ Due cose utili subito:
 
 ---
 
-## 10. File prodotti
+## 11. File prodotti
 
 * `monitor.log` — storico di tutti i controlli, con la disponibilità vista ogni
   volta. Utile per capire *quando* si liberano i posti.
 * `state.json` — ultimo valore noto per zona. Cancellalo per azzerare la memoria
   (il primo controllo successivo non manderà allarmi, solo il riepilogo).
+* `ultima-lettura.json` — fotografia di tutti i settori all'ultimo controllo, con
+  l'ora. È quella che risponde a `/situazione`. Cancellarlo non rompe niente: il
+  comando successivo rilegge il sito dal vivo.
+* `comandi-offset.json` — a che punto è arrivato l'ascolto dei comandi, per non
+  rispondere due volte agli stessi messaggi dopo un riavvio.
 * Il profilo di Chromium sta in `%LOCALAPPDATA%\MonitorArena\chrome-profile`,
   **fuori** da OneDrive, per non far sincronizzare centinaia di MB di cache.
 
 ---
 
-## 11. Requisiti (già installati su questo PC)
+## 12. Requisiti (già installati su questo PC)
 
 * Python 3.14
 * `requests`
@@ -311,7 +396,7 @@ python -m pip install requests playwright; python -m playwright install chromium
 
 ---
 
-## 12. Avvertenze
+## 13. Avvertenze
 
 * Il programma **non compra** niente: legge la disponibilità e ti avvisa.
   L'acquisto lo fai tu dal link nel messaggio, con il tuo account.

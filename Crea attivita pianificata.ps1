@@ -1,13 +1,16 @@
 <#
-    Crea l'attivita' pianificata che controlla i posti mentre il PC e' acceso.
+    Crea le DUE attivita' pianificate che lavorano mentre il PC e' acceso:
 
-    Non sveglia il computer e non lo tiene sveglio: quando il PC e' spento o in
-    sospensione non controlla niente, e riprende da solo appena torna acceso.
+      1. il controllo dei posti, che avvisa su Telegram quando se ne liberano
+      2. l'ascolto dei comandi, che risponde a /situazione sul bot
+
+    Nessuna delle due sveglia il computer o lo tiene sveglio: a PC spento o in
+    sospensione non fanno niente, e riprendono da sole appena torna acceso.
 
     Uso:
-        .\Crea attivita pianificata.ps1              crea (o aggiorna) l'attivita'
-        .\Crea attivita pianificata.ps1 -Minuti 5    ogni 5 minuti invece di 10
-        .\Crea attivita pianificata.ps1 -Rimuovi     la cancella
+        .\Crea attivita pianificata.ps1              crea (o aggiorna) le attivita'
+        .\Crea attivita pianificata.ps1 -Minuti 5    controllo ogni 5 minuti invece di 10
+        .\Crea attivita pianificata.ps1 -Rimuovi     le cancella entrambe
 #>
 
 param(
@@ -17,19 +20,28 @@ param(
 
 $ErrorActionPreference = "Stop"
 $NomeAttivita = "Monitor posti Arena"
+$NomeComandi = "Monitor posti Arena - comandi"
 $Cartella = Split-Path -Parent $MyInvocation.MyCommand.Path
+
+# Un turno di ascolto dura poco meno di questi minuti e poi il processo esce:
+# lo rilancia la pianificazione. Se un turno muore si resta sordi per questi
+# minuti, non per sempre.
+$MinutiAscolto = 5
 
 function Scrivi($testo, $colore = "Gray") { Write-Host $testo -ForegroundColor $colore }
 
 # --- rimozione ------------------------------------------------------------ #
 
 if ($Rimuovi) {
-    try {
-        Unregister-ScheduledTask -TaskName $NomeAttivita -Confirm:$false
-        Scrivi "Attivita' '$NomeAttivita' rimossa. Il monitor non partira' piu' da solo." "Yellow"
-    } catch {
-        Scrivi "Nessuna attivita' chiamata '$NomeAttivita' da rimuovere." "Yellow"
+    foreach ($nome in @($NomeAttivita, $NomeComandi)) {
+        try {
+            Unregister-ScheduledTask -TaskName $nome -Confirm:$false
+            Scrivi "Attivita' '$nome' rimossa." "Yellow"
+        } catch {
+            Scrivi "Nessuna attivita' chiamata '$nome' da rimuovere." "Yellow"
+        }
     }
+    Scrivi "Il monitor non partira' piu' da solo e il bot non rispondera' ai comandi." "Yellow"
     return
 }
 
@@ -63,11 +75,12 @@ if (Test-Path $Config) {
 
 Scrivi ""
 Scrivi "Configurazione che sto per registrare:" "Cyan"
-Scrivi "  nome          $NomeAttivita"
+Scrivi "  1) $NomeAttivita"
+Scrivi "     monitor_arena.py once     ogni $Minuti minuti, tutto il giorno, piu' uno all'accesso"
+Scrivi "  2) $NomeComandi"
+Scrivi "     monitor_arena.py comandi  ogni $MinutiAscolto minuti: risponde a /situazione sul bot"
 Scrivi "  programma     $Pythonw"
-Scrivi "  argomenti     monitor_arena.py once"
 Scrivi "  cartella      $Cartella"
-Scrivi "  quando        ogni $Minuti minuti, tutto il giorno, piu' uno all'accesso"
 Scrivi "  finestra      nessuna (pythonw non apre console)"
 Scrivi ""
 
@@ -75,6 +88,8 @@ Scrivi ""
 
 $azione = New-ScheduledTaskAction -Execute $Pythonw `
     -Argument "monitor_arena.py once" -WorkingDirectory $Cartella
+$azioneComandi = New-ScheduledTaskAction -Execute $Pythonw `
+    -Argument "monitor_arena.py comandi" -WorkingDirectory $Cartella
 
 # DUE trigger, e il motivo conta.
 #
@@ -87,28 +102,38 @@ $azione = New-ScheduledTaskAction -Execute $Pythonw `
 # Quindi: un trigger GIORNALIERO che si riarma ogni giorno e ripete per 24 ore
 # e' quello che garantisce la copertura continua; quello all'accesso serve solo
 # a fare un controllo subito dopo il login invece di aspettare fino a $Minuti.
-$giornaliero = New-ScheduledTaskTrigger -Daily -At "00:00"
-$modello = New-ScheduledTaskTrigger -Once -At (Get-Date) `
-    -RepetitionInterval (New-TimeSpan -Minutes $Minuti) `
-    -RepetitionDuration (New-TimeSpan -Days 1)
-$giornaliero.Repetition = $modello.Repetition
+function New-TriggerRipetuto([int]$ogniMinuti) {
+    $giornaliero = New-ScheduledTaskTrigger -Daily -At "00:00"
+    $modello = New-ScheduledTaskTrigger -Once -At (Get-Date) `
+        -RepetitionInterval (New-TimeSpan -Minutes $ogniMinuti) `
+        -RepetitionDuration (New-TimeSpan -Days 1)
+    $giornaliero.Repetition = $modello.Repetition
+    return @($giornaliero, (New-ScheduledTaskTrigger -AtLogOn))
+}
 
-$allAccesso = New-ScheduledTaskTrigger -AtLogOn
+function New-ImpostazioniTask([int]$limiteMinuti) {
+    # IgnoreNew conta per l'ascolto: due processi che interrogano Telegram
+    # insieme si contendono i messaggi e l'API risponde "Conflict".
+    return New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -MultipleInstances IgnoreNew `
+        -StartWhenAvailable `
+        -ExecutionTimeLimit (New-TimeSpan -Minutes $limiteMinuti)
+}
 
-$trigger = @($giornaliero, $allAccesso)
+Register-ScheduledTask -TaskName $NomeAttivita -Action $azione `
+    -Trigger (New-TriggerRipetuto $Minuti) -Settings (New-ImpostazioniTask 5) -Force `
+    -Description "Controlla i posti liberi per Il Lago dei Cigni e avvisa su Telegram. Gira solo a PC acceso." | Out-Null
 
-$impostazioni = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -MultipleInstances IgnoreNew `
-    -StartWhenAvailable `
-    -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+# Il limite di esecuzione deve superare la durata del turno di ascolto,
+# altrimenti Windows lo ucciderebbe prima che finisca da solo.
+Register-ScheduledTask -TaskName $NomeComandi -Action $azioneComandi `
+    -Trigger (New-TriggerRipetuto $MinutiAscolto) `
+    -Settings (New-ImpostazioniTask ($MinutiAscolto + 5)) -Force `
+    -Description "Ascolta i comandi del bot Telegram (/situazione). Gira solo a PC acceso." | Out-Null
 
-Register-ScheduledTask -TaskName $NomeAttivita -Action $azione -Trigger $trigger `
-    -Settings $impostazioni -Force `
-    -Description "Controlla i posti liberi in platea per Il Lago dei Cigni e avvisa su Telegram. Gira solo a PC acceso." | Out-Null
-
-Scrivi "Attivita' registrata." "Green"
+Scrivi "Attivita' registrate." "Green"
 Scrivi ""
 
 if (-not $telegramOk) {
@@ -119,23 +144,29 @@ if (-not $telegramOk) {
 
 Scrivi "Faccio partire subito un controllo di verifica..." "Cyan"
 Start-ScheduledTask -TaskName $NomeAttivita
+Start-ScheduledTask -TaskName $NomeComandi
 Start-Sleep -Seconds 45
 
-$info = Get-ScheduledTaskInfo -TaskName $NomeAttivita
-Scrivi ""
-Scrivi "  ultimo avvio      $($info.LastRunTime)"
-Scrivi "  esito             $($info.LastTaskResult)  (0 = tutto bene)"
-Scrivi "  prossimo avvio    $($info.NextRunTime)"
-
 # Verifica che conta davvero: senza un prossimo avvio l'attivita' esiste ma
-# non ripetera' niente. E' l'errore in cui sono caduto la prima volta.
-if (-not $info.NextRunTime) {
+# non ripetera' niente. E' l'errore in cui sono caduto la prima volta, e si
+# vede solo guardando qui.
+$tutteOk = $true
+foreach ($nome in @($NomeAttivita, $NomeComandi)) {
+    $info = Get-ScheduledTaskInfo -TaskName $nome
     Scrivi ""
-    Scrivi "ATTENZIONE: non risulta nessun prossimo avvio programmato." "Red"
-    Scrivi "L'attivita' esiste ma non si ripetera'. Segnalamelo." "Red"
+    Scrivi "  $nome" "Cyan"
+    Scrivi "  ultimo avvio      $($info.LastRunTime)"
+    Scrivi "  esito             $($info.LastTaskResult)  (0 = tutto bene)"
+    Scrivi "  prossimo avvio    $($info.NextRunTime)"
+    if (-not $info.NextRunTime) { $tutteOk = $false }
+}
+
+Scrivi ""
+if (-not $tutteOk) {
+    Scrivi "ATTENZIONE: a un'attivita' manca il prossimo avvio programmato." "Red"
+    Scrivi "Esiste ma non si ripetera'. Segnalamelo." "Red"
 } else {
-    Scrivi ""
-    Scrivi "Verificato: il prossimo controllo automatico e' previsto." "Green"
+    Scrivi "Verificato: entrambe hanno un prossimo avvio previsto." "Green"
 }
 
 $log = Join-Path $Cartella "monitor.log"
@@ -146,5 +177,7 @@ if (Test-Path $log) {
 }
 
 Scrivi ""
-Scrivi "Fatto. Da ora controlla ogni $Minuti minuti, ma solo mentre il PC e' acceso." "Green"
-Scrivi "Per fermarlo:  .\Crea attivita pianificata.ps1 -Rimuovi" "Gray"
+Scrivi "Fatto, ma solo mentre il PC e' acceso:" "Green"
+Scrivi "  - controlla i posti ogni $Minuti minuti" "Green"
+Scrivi "  - risponde a /situazione sul bot entro $MinutiAscolto minuti" "Green"
+Scrivi "Per fermare tutto:  .\Crea attivita pianificata.ps1 -Rimuovi" "Gray"

@@ -148,6 +148,22 @@ passiamo al piano B.
 
 ---
 
+## Il comando /situazione anche a PC spento
+
+Il workflow, finito il controllo dei posti, chiede a Telegram se e' rimasto
+qualche comando in sospeso e risponde. Non serve configurare niente: usa gli
+stessi Secrets degli avvisi.
+
+GitHub pero' non riceve i messaggi, li trova: la risposta arriva al primo giro
+utile dopo il tuo comando. Con lo scheduler di GitHub da solo puo' voler dire
+ore; con il cron esterno di `GUIDA CRON ESTERNO.md`, al massimo un quarto d'ora.
+
+Quando il PC e' acceso risponde lui, molto piu' in fretta. I due non si pestano
+i piedi: Telegram cancella i messaggi gia' confermati, quindi chi arriva primo
+se lo prende.
+
+---
+
 ## Come controllare che stia lavorando
 
 **Dal telefono:** ogni 24 ore ti arriva il riepilogo silenzioso *Monitor attivo*
