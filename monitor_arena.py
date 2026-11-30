@@ -1086,9 +1086,16 @@ def cmd_once(cfg: dict) -> None:
 
     # I comandi arrivati mentre nessuno ascoltava: qui la fotografia e' appena
     # stata scritta dal giro, quindi la risposta non costa una seconda lettura.
-    serviti = servi_comandi_arretrati(cfg, tg)
-    if serviti:
-        log.info("Serviti %d comandi in coda.", serviti)
+    # Dentro un try: rispondere ai comandi e' un di piu', gli avvisi sui posti
+    # sono il motivo per cui questo programma esiste. Qui sono gia' stati
+    # mandati, e un intoppo nei comandi non deve far risultare fallito un giro
+    # che e' andato bene.
+    try:
+        serviti = servi_comandi_arretrati(cfg, tg)
+        if serviti:
+            log.info("Serviti %d comandi in coda.", serviti)
+    except Exception as exc:
+        log.error("Comandi non serviti (il controllo dei posti e' andato bene): %s", exc)
 
     if float(state.get("last_failure_alert") or 0) > 0:
         tg.send("\U0001F7E2 Il monitor e' tornato a leggere il sito regolarmente.", silent=True)
