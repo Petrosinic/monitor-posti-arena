@@ -245,11 +245,11 @@ class Telegram:
         return self._api("getUpdates", attesa_http=attesa + 20,
                          offset=offset, timeout=attesa)
 
-    def registra_comandi(self) -> None:
-        """Mette /situazione nel menu del bot, cosi' si trova senza ricordarselo."""
+    def registra_comandi(self, voci: list) -> None:
+        """Mette i comandi nel menu del bot, cosi' si scelgono dall'elenco
+        invece di ricordarseli: la panoramica piu' una voce per recita."""
         self._api("setMyCommands", commands=json.dumps(
-            [{"command": "situazione",
-              "description": "Posti rimasti in tutte le date e tutti i settori"}]))
+            [{"command": c, "description": d} for c, d in voci]))
 
 
 TOKEN_RE = re.compile(r"(\d{6,12}:[A-Za-z0-9_-]{30,})")
@@ -855,8 +855,30 @@ def notify_failure(cfg: dict, state: dict, tg: Telegram, msg: str) -> None:
 ORDINE_SETTORI = ["PLATEA A", "PLATEA B", "PALCHI", "BALCONATA",
                   "1 GALLERIA", "2 GALLERIA"]
 
-AIUTO = ("Comandi disponibili:\n\n"
-         "/situazione - tutte le date con i posti rimasti in ogni settore")
+def comando_recita(event: dict) -> str:
+    """Il comando Telegram di una singola recita: /giorno_13_12.
+    Telegram accetta solo minuscole, cifre e trattini bassi."""
+    m = WHEN_RE.search(event.get("label", ""))
+    if m:
+        return "giorno_" + m.group(2) + "_" + m.group(3)
+    return "recita_" + str(event.get("pcode", ""))
+
+
+def elenco_comandi(cfg: dict) -> list:
+    """(comando, descrizione) per il menu del bot: la panoramica, piu' una
+    voce per ogni recita, cosi' la data si sceglie invece di scriverla."""
+    voci = [("situazione", "Tutte le date, tutti i settori")]
+    for event in cfg["events"]:
+        voci.append((comando_recita(event), short_when(event)))
+    return voci
+
+
+def testo_aiuto(cfg: dict) -> str:
+    righe = ["Comandi disponibili:", "",
+             "/situazione - tutte le date con i posti rimasti in ogni settore", ""]
+    for event in cfg["events"]:
+        righe.append("/" + comando_recita(event) + " - " + short_when(event))
+    return "\n".join(righe)
 
 
 def salva_lettura(letture: dict) -> None:
@@ -953,14 +975,14 @@ def leggi_tutti_i_settori(cfg: dict) -> dict:
     return letture
 
 
-def rispondi_situazione(cfg: dict, tg: Telegram) -> None:
+def letture_aggiornate(cfg: dict, tg: Telegram):
+    """(letture, quando) dalla fotografia se e' abbastanza fresca, altrimenti
+    rileggendo il sito. None se la lettura dal vivo non riesce: in quel caso
+    chi ha scritto e' gia' stato avvisato."""
     dati = carica_lettura()
     scadenza = float(cfg.get("lettura_valida_minuti") or 15) * 60
-    eta = time.time() - float(dati.get("quando") or 0)
-
-    if dati.get("recite") and eta <= scadenza:
-        tg.send(format_situazione(cfg, dati["recite"], float(dati["quando"])))
-        return
+    if dati.get("recite") and time.time() - float(dati.get("quando") or 0) <= scadenza:
+        return dati["recite"], float(dati["quando"])
 
     tg.send("⏳ La lettura che ho e' vecchia: leggo il sito adesso, un attimo.",
             silent=True)
@@ -970,8 +992,35 @@ def rispondi_situazione(cfg: dict, tg: Telegram) -> None:
         log.error("Lettura dal vivo fallita: %s", exc)
         tg.send("⚠️ Non riesco a leggere il sito in questo momento. "
                 "Riprova fra poco.")
+        return None
+    return letture, time.time()
+
+
+def rispondi_situazione(cfg: dict, tg: Telegram) -> None:
+    dati = letture_aggiornate(cfg, tg)
+    if dati:
+        tg.send(format_situazione(cfg, dati[0], dati[1]))
+
+
+def rispondi_recita(cfg: dict, tg: Telegram, event: dict) -> None:
+    """Una sola data, tutti i settori, con il link per comprare: se i posti ci
+    sono, il passo successivo e' sempre quello."""
+    dati = letture_aggiornate(cfg, tg)
+    if not dati:
         return
-    tg.send(format_situazione(cfg, letture, time.time()))
+    letture, quando = dati
+    zone = letture.get(event["pcode"])
+    if not zone:
+        tg.send("⚠️ Quella recita non sono riuscito a leggerla.")
+        return
+
+    righe = righe_recita(event, zone)
+    righe.append("")
+    righe.append("👉 <a href=\"" + html.escape(buy_link(cfg, event["pcode"])) +
+                 "\">Vai alla pagina dei biglietti</a>")
+    righe.append("<i>lettura delle " +
+                 format(datetime.fromtimestamp(quando), "%H:%M") + "</i>")
+    tg.send("\n".join(righe))
 
 
 def gestisci_messaggio(cfg: dict, tg: Telegram, messaggio: dict) -> None:
@@ -990,10 +1039,19 @@ def gestisci_messaggio(cfg: dict, tg: Telegram, messaggio: dict) -> None:
     if comando == "/situazione":
         log.info("Comando /situazione")
         rispondi_situazione(cfg, tg)
-    elif comando in ("/start", "/help", "/aiuto"):
-        tg.send(AIUTO, silent=True)
+        return
+
+    for event in cfg["events"]:
+        if comando == "/" + comando_recita(event):
+            log.info("Comando %s", comando)
+            rispondi_recita(cfg, tg, event)
+            return
+
+    if comando in ("/start", "/help", "/aiuto"):
+        tg.send(testo_aiuto(cfg), silent=True)
     else:
-        tg.send("Non conosco " + html.escape(comando) + ".\n\n" + AIUTO, silent=True)
+        tg.send("Non conosco " + html.escape(comando) + ".\n\n" + testo_aiuto(cfg),
+                silent=True)
 
 
 def servi_comandi_arretrati(cfg: dict, tg: Telegram) -> int:
@@ -1046,7 +1104,7 @@ def cmd_comandi(cfg: dict) -> None:
         sys.exit("Nessuna recita in configurazione: serve 'discover' oppure il campo events.")
 
     try:
-        tg.registra_comandi()
+        tg.registra_comandi(elenco_comandi(cfg))
     except Exception as exc:
         log.warning("Non riesco a registrare il menu dei comandi: %s", exc)
 

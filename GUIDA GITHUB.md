@@ -148,10 +148,11 @@ passiamo al piano B.
 
 ---
 
-## Il comando /situazione anche a PC spento
+## I comandi del bot anche a PC spento
 
 Il workflow, finito il controllo dei posti, chiede a Telegram se e' rimasto
-qualche comando in sospeso e risponde. Non serve configurare niente: usa gli
+qualche comando in sospeso e risponde: vale per `/situazione` e per i sei
+comandi per singola data (`/giorno_13_12` e compagnia). Non serve configurare niente: usa gli
 stessi Secrets degli avvisi.
 
 GitHub pero' non riceve i messaggi, li trova: la risposta arriva al primo giro

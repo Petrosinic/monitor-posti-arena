@@ -267,10 +267,24 @@ Actions → *Monitor posti Lago dei Cigni* → `...` → *Disable workflow*.
 
 ---
 
-## 8. Il comando `/situazione` sul bot
+## 8. I comandi del bot
 
-Scrivendo `/situazione` al bot arriva l'elenco di **tutte le date** con i posti
-rimasti in **ogni settore**:
+Nel menu del bot ci sono sette voci: la panoramica e una per ogni recita. Si
+scelgono dall'elenco, non serve ricordarsele.
+
+| Comando | Cosa risponde |
+|---|---|
+| `/situazione` | tutte le date, tutti i settori |
+| `/giorno_13_12` | solo il 13 dicembre, tutti i settori, col link per comprare |
+| `/giorno_16_12` … `/giorno_31_12` | lo stesso per le altre cinque date |
+
+I comandi per data sono generati dalle recite in configurazione: se le date
+cambiano, cambia il menu, senza toccare il codice. La risposta per una singola
+data porta anche il **link alla pagina dei biglietti**, perché se i posti ci
+sono il passo successivo è sempre quello.
+
+`/situazione` dà invece l'elenco di **tutte le date** con i posti rimasti in
+**ogni settore**:
 
 ```
 📋 Situazione posti
