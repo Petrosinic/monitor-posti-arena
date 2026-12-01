@@ -103,14 +103,23 @@ acquistato, non c'è niente da fare e non cambiano nessuna tua decisione.
 * ⚠️ Se i posti liberi sono **meno di 2** (`min_seats`) il messaggio arriva
   comunque, marcato *«per 2 biglietti non basta»*: spesso i posti si liberano
   uno alla volta, e il secondo può arrivare poco dopo.
-* ⚠️ **Non riesce a leggere il sito** — se un controllo fallisce del tutto. Al
-  massimo uno ogni 6 ore (`failure_alert_hours`). Questo non è un aumento di
-  posti, ma serve: senza, un monitor rotto e un monitor che non ha niente da
-  dire sarebbero indistinguibili, perché entrambi tacciono.
+* ⚠️ **Non riesce a leggere il sito** — dopo **due controlli falliti di fila**
+  (`failure_min_giri`), al massimo uno ogni 6 ore (`failure_alert_hours`).
+  Questo non è un aumento di posti, ma serve: senza, un monitor rotto e un
+  monitor che non ha niente da dire sarebbero indistinguibili, perché entrambi
+  tacciono.
 
-Zone sorvegliate: **Platea A, Platea B, Palchi, Balconata**. Le due gallerie
-vengono lette e registrate nel log, ma **non** generano notifiche: hanno
-disponibilità larga e cambiano continuamente.
+  Due e non uno per un motivo visto sul campo: l'attività parte anche
+  all'accesso, e a PC appena acceso la rete può non essere pronta — il nome
+  `shop.arena.it` non si risolve, il giro fallisce, e dieci minuti dopo va
+  tutto bene. Un avviso che grida al lupo quando il lupo non c'è insegna a
+  ignorarlo proprio quando conta. Il prezzo è che un guasto vero viene
+  segnalato al secondo giro, dieci minuti più tardi.
+
+Zone sorvegliate: **Platea A, Platea B, Palchi, Balconata** su tutte le recite,
+**più le due gallerie sul solo 13 dicembre**, che è esaurito ovunque. Sulle
+altre date le gallerie vengono lette e registrate nel log ma non generano
+notifiche: hanno disponibilità larga e cambiano continuamente.
 
 Nessun messaggio doppio: l'ultimo valore di ogni zona è in `state.json` (sul PC)
 o `ci-state.json` (su GitHub), e il confronto è su quello.
@@ -155,6 +164,7 @@ e sei le recite, quindi l'unica cosa che le distingue è giorno e ora.
 | `heartbeat_hours` | **0 = disattivato** (nessun riepilogo periodico). Un valore >0 manda ogni N ore un "Monitor attivo" silenzioso |
 | `quiet_hours` | `[1, 7]` = fra l'1 e le 7 gli avvisi di esaurimento e di guasto arrivano silenziosi. I posti liberi suonano sempre |
 | `headless` | `false` apre una finestra Chromium visibile, utile se qualcosa non va |
+| `failure_min_giri` | `2`: quanti controlli falliti **di fila** prima di mandare l'avviso di guasto. A 1 riceveresti un allarme ogni volta che accendi il PC e la rete non è ancora pronta |
 | `lettura_valida_minuti` | `15`: oltre questa età, `/situazione` non si fida della fotografia e rilegge il sito dal vivo |
 | `ascolto_secondi` | `290`: quanto dura un turno di ascolto dei comandi prima che il processo esca e la pianificazione lo rilanci |
 | `events` | le recite. Si rigenerano con `python monitor_arena.py discover` |

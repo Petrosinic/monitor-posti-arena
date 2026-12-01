@@ -103,6 +103,7 @@ DEFAULTS = {
     "notify_on_gone": False,   # una diminuzione = acquisti altrui, non una notizia
     "heartbeat_hours": 12,
     "failure_alert_hours": 6,
+    "failure_min_giri": 2,     # quanti giri falliti di fila prima di gridare
     "quiet_hours": [1, 7],
     "lettura_valida_minuti": 15,   # oltre, /situazione rilegge il sito dal vivo
     "ascolto_secondi": 290,        # durata di un turno di ascolto dei comandi
@@ -820,6 +821,21 @@ def notify_failure(cfg: dict, state: dict, tg: Telegram, msg: str) -> None:
     volta ogni failure_alert_hours: su GitHub il controllo gira ogni 15 minuti
     e un blocco permanente genererebbe decine di messaggi al giorno."""
     now = time.time()
+
+    # Il primo fallimento non si segnala: l'attivita' parte anche all'accesso,
+    # e a PC appena acceso la rete puo' non essere ancora pronta (il nome del
+    # sito non si risolve). Dieci minuti dopo il giro successivo va a buon fine.
+    # Un avviso che grida al lupo quando il lupo non c'e' insegna a ignorarlo
+    # proprio quando conta. Il prezzo e' che un guasto vero viene detto al
+    # secondo giro, cioe' dieci minuti dopo.
+    falliti = int(state.get("giri_falliti_di_fila") or 0) + 1
+    state["giri_falliti_di_fila"] = falliti
+    soglia = max(1, int(cfg.get("failure_min_giri") or 2))
+    if falliti < soglia:
+        log.warning("Giro fallito (%d di fila, avviso al %d): %s", falliti, soglia, msg[:150])
+        save_state(state)
+        return
+
     window = float(cfg.get("failure_alert_hours") or 6) * 3600
     if now - float(state.get("last_failure_alert") or 0) >= window:
         if tg.send("⚠️ <b>Il monitor non riesce a leggere il sito</b>\n\n" +
@@ -1083,6 +1099,11 @@ def cmd_once(cfg: dict) -> None:
     if ok == 0:
         notify_failure(cfg, state, tg, "Nessuna delle %d recite e' stata letta." % len(cfg["events"]))
         sys.exit(1)
+
+    # Il giro e' andato: il conteggio dei fallimenti di fila riparte da zero.
+    if state.get("giri_falliti_di_fila"):
+        state["giri_falliti_di_fila"] = 0
+        save_state(state)
 
     # I comandi arrivati mentre nessuno ascoltava: qui la fotografia e' appena
     # stata scritta dal giro, quindi la risposta non costa una seconda lettura.
