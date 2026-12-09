@@ -1,14 +1,14 @@
 {
   "zones": {
     "13134434|PLATEA A": {
-      "avail": 0,
-      "seen_at": 1795645505.1888661,
-      "notified_at": 0.0
+      "avail": 13,
+      "seen_at": 1796821298.5989854,
+      "notified_at": 1796821298.5989854
     },
     "13134434|PLATEA B": {
-      "avail": 0,
-      "seen_at": 1795645505.1888661,
-      "notified_at": 0.0
+      "avail": 14,
+      "seen_at": 1796821298.5989854,
+      "notified_at": 1796821298.5989854
     },
     "13134436|PLATEA B": {
       "avail": 0,
