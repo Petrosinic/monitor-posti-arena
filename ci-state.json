@@ -1,9 +1,9 @@
 {
   "zones": {
     "13134434|PLATEA A": {
-      "avail": 1,
-      "seen_at": 1796990509.2574232,
-      "notified_at": 1796981501.0714827
+      "avail": 12,
+      "seen_at": 1796992304.1815925,
+      "notified_at": 1796992304.1815925
     },
     "13134434|PLATEA B": {
       "avail": 0,
@@ -61,9 +61,9 @@
       "notified_at": 1796957178.9548004
     },
     "13134434|PALCHI": {
-      "avail": 0,
-      "seen_at": 1795645505.1888661,
-      "notified_at": 0.0
+      "avail": 76,
+      "seen_at": 1796992304.1815925,
+      "notified_at": 1796992304.1815925
     },
     "13134434|BALCONATA": {
       "avail": 0,
